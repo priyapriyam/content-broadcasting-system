@@ -1,0 +1,87 @@
+====================================================
+Content Broadcasting System - Architecture Notes
+====================================================
+
+1. Authentication & RBAC Flow
+-----------------------------
+- Authentication: Uses JWT (JSON Web Tokens) for stateless authentication.
+- Workflow:
+    a. User logs in via `/api/auth/login`.
+    b. Server verifies credentials and returns a JWT containing `id` and `role`.
+    c. Client sends JWT in the `Authorization: Bearer <token>` header for subsequent requests.
+- RBAC (Role-Based Access Control):
+    - Implemented via `authorize` middleware.
+    - Roles: `teacher`, `principal`.
+    - Private routes are protected by `verifyToken` followed by `authorize(role)`.
+
+2. Subject-Based System Design
+------------------------------
+- Every content item MUST belong to a `subject` (e.g., Math, Science).
+- Subject filtering is supported in the public broadcasting API via query parameters (`?subject=Name`).
+- Each subject operates as an independent broadcasting channel with its own rotation logic.
+
+3. Upload Handling Approach
+---------------------------
+- Tool: Uses `multer` middleware for handling `multipart/form-data`.
+- Storage: Files are stored on the local filesystem in the `src/uploads` directory.
+- Metadata: File paths, sizes, and types are stored in the database.
+- Security:
+    - File size limit: 10MB.
+    - File type restriction: Only JPG, PNG, and GIF allowed.
+    - Unique filenames generated using `Date.now()` and random suffix to prevent collisions.
+
+4. Approval Workflow Design
+---------------------------
+- Statuses: `pending` (initial), `approved`, `rejected`.
+- Teacher: Uploads content -> status is `pending`.
+- Principal:
+    - views all `pending` content.
+    - can `approve` (status -> `approved`) or `reject` (status -> `rejected`, requires reason).
+- Visibility: Only `approved` content is visible in the public broadcasting API.
+
+5. Scheduling/Rotation Logic (VERY IMPORTANT)
+---------------------------------------------
+- Logic Location: `public.controller.js` -> `getBroadcastContent`.
+- Goal: Determine the "active" content for each subject at the exact moment of the request.
+- Workflow:
+    a. Filter database for `approved` content where `current_time` falls between `start_time` and `end_time`.
+    b. Group active items by `subject`.
+    c. For each subject, calculate `totalCycleDuration` (sum of all `rotation_duration`).
+    d. Active Item = `(currentTimeSeconds % totalCycleDuration)`.
+- Loop: This modulo logic ensures that content loops continuously and deterministically without needing stateful tracking.
+- Defaults: If `rotation_duration` is missing, it defaults to 30 seconds.
+
+6. Database Design Decisions
+----------------------------
+- Database: Relational database managed via Sequelize ORM.
+- Tables:
+    - `Users`: Stores credentials, roles, and basic info.
+    - `Content`: Stores metadata, subject, scheduling info, and file paths.
+- Relationships:
+    - Content belongs to a User (`uploaded_by`).
+    - Content is reviewed by a User (`approved_by`).
+
+7. Folder Structure
+-------------------
+- `src/controllers/`: Business logic for each feature area.
+- `src/routes/`: Route definitions and middleware mapping.
+- `src/middlewares/`: Auth, Upload, and Error handling logic.
+- `src/models/`: Sequelize model definitions.
+- `src/uploads/`: Physical file storage.
+- `app.js`: App configuration and global middleware.
+- `server.js`: Entry point to start the server.
+
+8. Middleware Usage
+-------------------
+- `express.json()`: Parse incoming JSON payloads.
+- `verifyToken`: Validates JWT and attaches user info to `req.user`.
+- `authorize`: Restricts access based on user roles.
+- `multer`: Handles file uploads.
+- Global Error Handler: Catches all sync/async errors and returns uniform JSON responses.
+
+9. Scalability Approach
+-----------------------
+- Caching: The Public API results can be cached (e.g., Redis) with short TTLs (5-10s) to handle high traffic while maintaining near-real-time rotation.
+- Queues: If processing (e.g., video transcoding) is added, it should be offloaded to a background worker (e.g., BullMQ).
+- Horizontal Scaling: Since the auth is stateless (JWT) and the scheduling logic is deterministic based on time, the app can be easily scaled horizontally behind a load balancer.
+- Storage: For large-scale production, local file storage should be replaced with an Object Store (e.g., AWS S3).
